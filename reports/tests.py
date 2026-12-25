@@ -56,7 +56,12 @@ class AttendanceReportTests(TestCase):
             last_name="Employee",
         )
 
-        self.today = timezone.now()
+        self.today = timezone.localtime(timezone.now()).replace(
+    hour=12,
+    minute=0,
+    second=0,
+    microsecond=0,
+)
 
         self.attendance1 = AttendanceSession.objects.create(
             employee=self.employee1,

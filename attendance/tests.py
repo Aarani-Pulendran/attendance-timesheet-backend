@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import patch
 
+from django.core.exceptions import ValidationError
 from django.db import close_old_connections
 from django.test import TestCase, TransactionTestCase
 
@@ -238,7 +239,6 @@ class AttendanceAPITests(TestCase):
             tzinfo=dt_timezone.utc,
         )
 
-        # Clock in at 10 PM.
         with patch(
             "attendance.services.timezone.now",
             return_value=clock_in_time,
@@ -249,7 +249,6 @@ class AttendanceAPITests(TestCase):
 
         self.assertEqual(clock_in_response.status_code, 201)
 
-        # Start break at 1 AM the following day.
         with patch(
             "attendance.services.timezone.now",
             return_value=break_start_time,
@@ -260,7 +259,6 @@ class AttendanceAPITests(TestCase):
 
         self.assertEqual(break_start_response.status_code, 201)
 
-        # End break at 1:30 AM.
         with patch(
             "attendance.services.timezone.now",
             return_value=break_end_time,
@@ -271,7 +269,6 @@ class AttendanceAPITests(TestCase):
 
         self.assertEqual(break_end_response.status_code, 200)
 
-        # Clock out at 6 AM.
         with patch(
             "attendance.services.timezone.now",
             return_value=clock_out_time,
@@ -286,7 +283,6 @@ class AttendanceAPITests(TestCase):
             employee=self.employee
         )
 
-        # Confirm that the session crosses midnight.
         self.assertEqual(
             attendance.clock_in.date(),
             clock_in_time.date(),
@@ -302,9 +298,6 @@ class AttendanceAPITests(TestCase):
             AttendanceSession.Status.COMPLETED,
         )
 
-        # Total duration: 8 hours.
-        # Break duration: 30 minutes.
-        # Working duration: 450 minutes.
         self.assertEqual(
             calculate_working_minutes(attendance),
             450,
@@ -339,8 +332,6 @@ class ConcurrentClockInTests(TransactionTestCase):
                 user=employee
             )
 
-            # Make both requests start at approximately
-            # the same time.
             barrier.wait(timeout=10)
 
             response = client.post(
@@ -375,14 +366,11 @@ class ConcurrentClockInTests(TransactionTestCase):
             status_one = future_one.result(timeout=20)
             status_two = future_two.result(timeout=20)
 
-        # One request should succeed and the other
-        # should be rejected.
         self.assertEqual(
             sorted([status_one, status_two]),
             [201, 400],
         )
 
-        # Only one attendance session should exist.
         self.assertEqual(
             AttendanceSession.objects.filter(
                 employee_id=employee_id
@@ -390,7 +378,6 @@ class ConcurrentClockInTests(TransactionTestCase):
             1,
         )
 
-        # Exactly one active session should exist.
         self.assertEqual(
             AttendanceSession.objects.filter(
                 employee_id=employee_id,
@@ -398,3 +385,113 @@ class ConcurrentClockInTests(TransactionTestCase):
             ).count(),
             1,
         )
+
+
+class AttendanceBreakBoundaryTests(TestCase):
+
+    def setUp(self):
+        self.team = Team.objects.create(
+            name="Boundary Test Team"
+        )
+
+        self.employee = User.objects.create_user(
+            username="boundary_employee",
+            password="TestPassword123!",
+            role="EMPLOYEE",
+            team=self.team,
+        )
+
+        self.clock_in = datetime(
+            2026, 12, 24, 9, 0,
+            tzinfo=dt_timezone.utc,
+        )
+
+        self.clock_out = datetime(
+            2026, 12, 24, 17, 0,
+            tzinfo=dt_timezone.utc,
+        )
+
+        self.attendance = AttendanceSession.objects.create(
+            employee=self.employee,
+            clock_in=self.clock_in,
+            clock_out=self.clock_out,
+            status=AttendanceSession.Status.COMPLETED,
+        )
+
+    def test_overlapping_breaks_are_rejected(self):
+
+        Break.objects.create(
+            attendance_session=self.attendance,
+            break_start=datetime(
+                2026, 12, 24, 12, 0,
+                tzinfo=dt_timezone.utc,
+            ),
+            break_end=datetime(
+                2026, 12, 24, 12, 30,
+                tzinfo=dt_timezone.utc,
+            ),
+        )
+
+        Break.objects.create(
+            attendance_session=self.attendance,
+            break_start=datetime(
+                2026, 12, 24, 12, 15,
+                tzinfo=dt_timezone.utc,
+            ),
+            break_end=datetime(
+                2026, 12, 24, 12, 45,
+                tzinfo=dt_timezone.utc,
+            ),
+        )
+
+        with self.assertRaises(ValidationError):
+            calculate_working_minutes(self.attendance)
+
+    def test_break_outside_attendance_is_rejected(self):
+
+        Break.objects.create(
+            attendance_session=self.attendance,
+            break_start=datetime(
+                2026, 12, 24, 8, 50,
+                tzinfo=dt_timezone.utc,
+            ),
+            break_end=datetime(
+                2026, 12, 24, 9, 10,
+                tzinfo=dt_timezone.utc,
+            ),
+        )
+
+        with self.assertRaises(ValidationError):
+            calculate_working_minutes(self.attendance)
+
+    def test_adjacent_breaks_are_allowed(self):
+
+        Break.objects.create(
+            attendance_session=self.attendance,
+            break_start=datetime(
+                2026, 12, 24, 12, 0,
+                tzinfo=dt_timezone.utc,
+            ),
+            break_end=datetime(
+                2026, 12, 24, 12, 15,
+                tzinfo=dt_timezone.utc,
+            ),
+        )
+
+        Break.objects.create(
+            attendance_session=self.attendance,
+            break_start=datetime(
+                2026, 12, 24, 12, 15,
+                tzinfo=dt_timezone.utc,
+            ),
+            break_end=datetime(
+                2026, 12, 24, 12, 30,
+                tzinfo=dt_timezone.utc,
+            ),
+        )
+
+        working_minutes = calculate_working_minutes(
+            self.attendance
+        )
+
+        self.assertEqual(working_minutes, 450)
