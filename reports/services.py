@@ -1,0 +1,1 @@
+from attendance.services import calculate_working_minutes
