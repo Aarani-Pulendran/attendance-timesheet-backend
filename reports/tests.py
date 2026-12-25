@@ -1,5 +1,5 @@
 import csv
-from datetime import timedelta
+from datetime import datetime, timedelta
 from io import StringIO
 
 from django.test import TestCase
@@ -165,7 +165,9 @@ class AttendanceReportTests(TestCase):
     def test_date_filter_returns_matching_records(self):
         self.client.force_authenticate(user=self.employee1)
 
-        selected_date = self.today.date().isoformat()
+        selected_date = timezone.localdate(
+            self.attendance2.clock_in
+        ).isoformat()
 
         response = self.client.get(
             "/api/reports/employee/history/",
@@ -639,3 +641,106 @@ class AttendanceReportTests(TestCase):
         self.assertEqual(incomplete_row[7], "")
         self.assertEqual(incomplete_row[8], "True")
         self.assertEqual(incomplete_row[9], "True")
+
+    def test_manager_date_filter_returns_matching_team_records(self):
+        self.client.force_authenticate(user=self.manager)
+
+        selected_date = timezone.localdate(
+            self.attendance1.clock_in
+        ).isoformat()
+
+        response = self.client.get(
+            "/api/reports/manager/team/",
+            {
+                "start_date": selected_date,
+                "end_date": selected_date,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        returned_ids = {
+            record["id"] for record in response.data
+        }
+
+        self.assertEqual(
+            returned_ids,
+            {self.attendance1.id, self.attendance3.id},
+        )
+
+    def test_manager_status_filter_returns_matching_team_records(self):
+        self.client.force_authenticate(user=self.manager)
+
+        response = self.client.get(
+            "/api/reports/manager/team/",
+            {"status": "COMPLETED"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        returned_ids = {
+            record["id"] for record in response.data
+        }
+
+        self.assertEqual(
+            returned_ids,
+            {self.attendance1.id, self.attendance3.id},
+        )
+
+    def test_overnight_session_is_reported_under_clock_in_date(self):
+        overnight_start = timezone.make_aware(
+            datetime(2026, 12, 23, 22, 0),
+        )
+
+        overnight_end = timezone.make_aware(
+            datetime(2026, 12, 24, 6, 0),
+        )
+
+        overnight_session = AttendanceSession.objects.create(
+            employee=self.employee1,
+            clock_in=overnight_start,
+            clock_out=overnight_end,
+            status=AttendanceSession.Status.COMPLETED,
+        )
+
+        self.client.force_authenticate(user=self.employee1)
+
+        start_date = timezone.localtime(
+            overnight_start
+        ).date().isoformat()
+
+        end_date = timezone.localtime(
+            overnight_end
+        ).date().isoformat()
+
+        response = self.client.get(
+            "/api/reports/employee/history/",
+            {
+                "start_date": start_date,
+                "end_date": start_date,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        returned_ids = {
+            record["id"] for record in response.data
+        }
+
+        self.assertIn(overnight_session.id, returned_ids)
+
+        response_next_day = self.client.get(
+            "/api/reports/employee/history/",
+            {
+                "start_date": end_date,
+                "end_date": end_date,
+            },
+        )
+
+        self.assertEqual(response_next_day.status_code, 200)
+
+        next_day_ids = {
+            record["id"] for record in response_next_day.data
+        }
+
+        self.assertNotIn(overnight_session.id, next_day_ids)

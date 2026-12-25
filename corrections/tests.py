@@ -589,3 +589,87 @@ class CorrectionRequestTests(TestCase):
                 correction_request=self.correction,
             ).exists()
         )
+
+    # API-level successful manager review tests
+
+    def test_manager_can_approve_correction_through_api(self):
+
+        original_clock_in = self.attendance.clock_in
+        proposed_clock_in = self.correction.proposed_clock_in
+
+        self.client.force_authenticate(user=self.manager)
+
+        response = self.client.post(
+            f"/api/corrections/manager/{self.correction.id}/review/",
+            {
+                "action": "APPROVE",
+                "comment": "Approved through API.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(
+            response.data["correction"]["status"],
+            CorrectionRequest.Status.APPROVED,
+        )
+
+        self.attendance.refresh_from_db()
+        self.correction.refresh_from_db()
+
+        self.assertEqual(
+            self.attendance.clock_in,
+            proposed_clock_in,
+        )
+
+        self.assertEqual(
+            self.attendance.original_clock_in,
+            original_clock_in,
+        )
+
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                correction_request=self.correction,
+                action=AuditEvent.Action.CORRECTION_APPROVED,
+                performed_by=self.manager,
+            ).exists()
+        )
+
+    def test_manager_can_reject_correction_through_api(self):
+
+        original_clock_in = self.attendance.clock_in
+
+        self.client.force_authenticate(user=self.manager)
+
+        response = self.client.post(
+            f"/api/corrections/manager/{self.correction.id}/review/",
+            {
+                "action": "REJECT",
+                "comment": "Rejected through API.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(
+            response.data["correction"]["status"],
+            CorrectionRequest.Status.REJECTED,
+        )
+
+        self.attendance.refresh_from_db()
+        self.correction.refresh_from_db()
+
+        self.assertEqual(
+            self.attendance.clock_in,
+            original_clock_in,
+        )
+
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                correction_request=self.correction,
+                action=AuditEvent.Action.CORRECTION_REJECTED,
+                performed_by=self.manager,
+            ).exists()
+        )

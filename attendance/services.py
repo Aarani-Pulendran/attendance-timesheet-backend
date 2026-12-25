@@ -10,16 +10,13 @@ def clock_in(employee):
     """
     Create a new attendance session using the server timestamp.
 
-    Locking the employee row prevents simultaneous clock-in
-    requests from creating duplicate active sessions.
+    Preserve the first recorded clock-in timestamp.
     """
 
-    # Lock the employee row until this transaction completes.
     employee.__class__.objects.select_for_update().get(
         pk=employee.pk
     )
 
-    # Check whether an active attendance session already exists.
     if AttendanceSession.objects.filter(
         employee=employee,
         clock_out__isnull=True
@@ -28,10 +25,12 @@ def clock_in(employee):
             "You already have an active attendance session."
         )
 
-    # Create the attendance session.
+    current_time = timezone.now()
+
     attendance = AttendanceSession.objects.create(
         employee=employee,
-        clock_in=timezone.now(),
+        clock_in=current_time,
+        original_clock_in=current_time,
         status=AttendanceSession.Status.IN_PROGRESS,
     )
 
@@ -42,6 +41,8 @@ def clock_in(employee):
 def clock_out(employee):
     """
     Complete the employee's active attendance session.
+
+    Preserve the first recorded clock-out timestamp.
     """
 
     attendance = (
@@ -66,12 +67,19 @@ def clock_out(employee):
             "Please end your break before clocking out."
         )
 
-    attendance.clock_out = timezone.now()
+    current_time = timezone.now()
+
+    attendance.clock_out = current_time
+
+    if attendance.original_clock_out is None:
+        attendance.original_clock_out = current_time
+
     attendance.status = AttendanceSession.Status.COMPLETED
 
     attendance.save(
         update_fields=[
             "clock_out",
+            "original_clock_out",
             "status",
             "updated_at",
         ]

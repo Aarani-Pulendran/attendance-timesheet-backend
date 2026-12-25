@@ -1,6 +1,6 @@
-from django.contrib import admin
+﻿from django.contrib import admin
 from django.urls import path, include
-
+from accounts.views import CurrentUserView
 from rest_framework_simplejwt.views import (
     TokenObtainPairView,
     TokenRefreshView,
@@ -20,6 +20,11 @@ urlpatterns = [
         TokenRefreshView.as_view(),
         name="token-refresh",
     ),
+    path(
+        "api/auth/me/",
+        CurrentUserView.as_view(),
+        name="current-user",
+    ),
 
     # Attendance
     path(
@@ -33,9 +38,9 @@ urlpatterns = [
         include("reports.urls"),
     ),
 
+    # Corrections
     path(
-    "api/corrections/",
-    include("corrections.urls"),
-),
+        "api/corrections/",
+        include("corrections.urls"),
+    ),
 ]
-

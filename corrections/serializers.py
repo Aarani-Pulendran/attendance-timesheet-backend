@@ -15,6 +15,16 @@ class CorrectionRequestSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    original_clock_in = serializers.DateTimeField(
+        source="attendance_session.original_clock_in",
+        read_only=True,
+    )
+
+    original_clock_out = serializers.DateTimeField(
+        source="attendance_session.original_clock_out",
+        read_only=True,
+    )
+
     class Meta:
         model = CorrectionRequest
 
@@ -24,6 +34,8 @@ class CorrectionRequestSerializer(serializers.ModelSerializer):
             "attendance_id",
             "requested_by",
             "employee_name",
+            "original_clock_in",
+            "original_clock_out",
             "proposed_clock_in",
             "proposed_clock_out",
             "reason",
@@ -38,6 +50,8 @@ class CorrectionRequestSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "requested_by",
+            "original_clock_in",
+            "original_clock_out",
             "status",
             "reviewed_by",
             "reviewed_at",

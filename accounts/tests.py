@@ -74,3 +74,22 @@ class JWTAuthenticationTests(TestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_current_user_returns_authenticated_user_details(self):
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(reverse("current-user"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["id"], self.user.id)
+        self.assertEqual(response.data["username"], self.user.username)
+        self.assertEqual(response.data["role"], self.user.role)
+        self.assertIsNone(response.data["team"])
+
+    def test_current_user_rejects_unauthenticated_request(self):
+        response = self.client.get(reverse("current-user"))
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
