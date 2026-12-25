@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -56,7 +57,27 @@ class EmployeeCorrectionListCreateView(APIView):
                 "A pending correction request already exists for this attendance."
             )
 
-        correction = serializer.save()
+        try:
+
+            with transaction.atomic():
+                correction = serializer.save()
+
+        except IntegrityError as exc:
+
+            constraint_name = getattr(
+                getattr(exc.__cause__, "diag", None),
+                "constraint_name",
+                None,
+            )
+
+            if constraint_name == (
+                "unique_pending_correction_per_attendance"
+            ):
+                raise ValidationError(
+                    "A pending correction request already exists for this attendance."
+                )
+
+            raise
 
         return Response(
             {
@@ -108,6 +129,20 @@ class ManagerReviewCorrectionView(APIView):
         action = request.data.get("action")
         comment = request.data.get("comment", "")
 
+        # Validate manager comment
+        if not isinstance(comment, str):
+            raise ValidationError({
+                "comment": "Comment must be a string."
+            })
+
+        comment = comment.strip()
+
+        if len(comment) > 500:
+            raise ValidationError({
+                "comment": "Comment cannot exceed 500 characters."
+            })
+
+        # Validate review action
         if action not in ["APPROVE", "REJECT"]:
             raise ValidationError({
                 "action": "Action must be APPROVE or REJECT."

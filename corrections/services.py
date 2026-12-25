@@ -10,6 +10,10 @@ from .models import CorrectionRequest, AuditEvent
 def review_correction(correction_id, manager, action, comment=""):
     """
     Approve or reject an employee attendance correction.
+
+    Original attendance timestamps are preserved.
+    Corrected timestamps are stored as effective timestamps.
+    Every review is recorded in the audit history.
     """
 
     # Lock the correction request to prevent duplicate reviews.
@@ -53,9 +57,18 @@ def review_correction(correction_id, manager, action, comment=""):
             "You are not authorized to review this correction."
         )
 
+    # Capture attendance data before the review.
     before_data = {
-        "clock_in": attendance.clock_in.isoformat(),
-        "clock_out": (
+        "original_clock_in": (
+            attendance.original_clock_in.isoformat()
+            if attendance.original_clock_in else None
+        ),
+        "original_clock_out": (
+            attendance.original_clock_out.isoformat()
+            if attendance.original_clock_out else None
+        ),
+        "effective_clock_in": attendance.clock_in.isoformat(),
+        "effective_clock_out": (
             attendance.clock_out.isoformat()
             if attendance.clock_out else None
         ),
@@ -85,12 +98,22 @@ def review_correction(correction_id, manager, action, comment=""):
                     "Proposed attendance times conflict with existing breaks."
                 )
 
+        # Preserve the first recorded timestamps before applying corrections.
+        if attendance.original_clock_in is None:
+            attendance.original_clock_in = attendance.clock_in
+
+        if attendance.original_clock_out is None:
+            attendance.original_clock_out = attendance.clock_out
+
+        # Update the effective attendance timestamps.
         attendance.clock_in = proposed_clock_in
         attendance.clock_out = proposed_clock_out
         attendance.status = AttendanceSession.Status.COMPLETED
 
         attendance.save(
             update_fields=[
+                "original_clock_in",
+                "original_clock_out",
                 "clock_in",
                 "clock_out",
                 "status",
@@ -99,13 +122,11 @@ def review_correction(correction_id, manager, action, comment=""):
         )
 
         correction.status = CorrectionRequest.Status.APPROVED
-
         audit_action = AuditEvent.Action.CORRECTION_APPROVED
 
     elif action == "REJECT":
 
         correction.status = CorrectionRequest.Status.REJECTED
-
         audit_action = AuditEvent.Action.CORRECTION_REJECTED
 
     else:
@@ -125,15 +146,25 @@ def review_correction(correction_id, manager, action, comment=""):
         ]
     )
 
+    # Capture attendance data after the review.
     after_data = {
-        "clock_in": attendance.clock_in.isoformat(),
-        "clock_out": (
+        "original_clock_in": (
+            attendance.original_clock_in.isoformat()
+            if attendance.original_clock_in else None
+        ),
+        "original_clock_out": (
+            attendance.original_clock_out.isoformat()
+            if attendance.original_clock_out else None
+        ),
+        "effective_clock_in": attendance.clock_in.isoformat(),
+        "effective_clock_out": (
             attendance.clock_out.isoformat()
             if attendance.clock_out else None
         ),
         "status": attendance.status,
     }
 
+    # Create an audit event for the review.
     AuditEvent.objects.create(
         correction_request=correction,
         performed_by=manager,

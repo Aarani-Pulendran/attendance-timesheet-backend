@@ -3,13 +3,13 @@ from datetime import timedelta
 from io import StringIO
 
 from django.test import TestCase
-from django.urls import reverse
 from django.utils import timezone
 
 from rest_framework.test import APIClient
 
 from accounts.models import User, Team
 from attendance.models import AttendanceSession, Break
+from corrections.models import CorrectionRequest
 
 
 class AttendanceReportTests(TestCase):
@@ -17,11 +17,9 @@ class AttendanceReportTests(TestCase):
     def setUp(self):
         self.client = APIClient()
 
-        # Create two teams
         self.team_a = Team.objects.create(name="Development")
         self.team_b = Team.objects.create(name="QA")
 
-        # Create manager
         self.manager = User.objects.create_user(
             username="manager1",
             password="testpass123",
@@ -31,7 +29,6 @@ class AttendanceReportTests(TestCase):
             last_name="Manager",
         )
 
-        # Create employees
         self.employee1 = User.objects.create_user(
             username="employee1",
             password="testpass123",
@@ -61,7 +58,6 @@ class AttendanceReportTests(TestCase):
 
         self.today = timezone.now()
 
-        # Employee 1: completed attendance
         self.attendance1 = AttendanceSession.objects.create(
             employee=self.employee1,
             clock_in=self.today - timedelta(days=1, hours=9),
@@ -69,14 +65,12 @@ class AttendanceReportTests(TestCase):
             status=AttendanceSession.Status.COMPLETED,
         )
 
-        # Add a 1-hour break
         Break.objects.create(
             attendance_session=self.attendance1,
             break_start=self.today - timedelta(days=1, hours=5),
             break_end=self.today - timedelta(days=1, hours=4),
         )
 
-        # Employee 1: incomplete attendance
         self.attendance2 = AttendanceSession.objects.create(
             employee=self.employee1,
             clock_in=self.today,
@@ -84,7 +78,6 @@ class AttendanceReportTests(TestCase):
             status=AttendanceSession.Status.IN_PROGRESS,
         )
 
-        # Employee 2: completed attendance
         self.attendance3 = AttendanceSession.objects.create(
             employee=self.employee2,
             clock_in=self.today - timedelta(days=1, hours=9),
@@ -92,12 +85,21 @@ class AttendanceReportTests(TestCase):
             status=AttendanceSession.Status.COMPLETED,
         )
 
-        # Employee 3: another team's attendance
         self.attendance4 = AttendanceSession.objects.create(
             employee=self.employee3,
             clock_in=self.today - timedelta(hours=8),
             clock_out=self.today - timedelta(hours=2),
             status=AttendanceSession.Status.COMPLETED,
+        )
+
+    def create_correction(self, attendance, status):
+        return CorrectionRequest.objects.create(
+            attendance_session=attendance,
+            requested_by=attendance.employee,
+            proposed_clock_in=attendance.clock_in - timedelta(minutes=15),
+            proposed_clock_out=attendance.clock_out + timedelta(minutes=15),
+            reason="Correct attendance timestamps",
+            status=status,
         )
 
     def test_employee_can_only_view_own_attendance(self):
@@ -140,10 +142,7 @@ class AttendanceReportTests(TestCase):
             },
         )
 
-        self.assertNotIn(
-            self.attendance4.id,
-            returned_ids,
-        )
+        self.assertNotIn(self.attendance4.id, returned_ids)
 
     def test_employee_cannot_access_manager_dashboard(self):
         self.client.force_authenticate(user=self.employee1)
@@ -170,7 +169,10 @@ class AttendanceReportTests(TestCase):
 
         response = self.client.get(
             "/api/reports/employee/history/",
-            {"start_date": selected_date, "end_date": selected_date},
+            {
+                "start_date": selected_date,
+                "end_date": selected_date,
+            },
         )
 
         self.assertEqual(response.status_code, 200)
@@ -179,10 +181,7 @@ class AttendanceReportTests(TestCase):
             record["id"] for record in response.data
         }
 
-        self.assertEqual(
-            returned_ids,
-            {self.attendance2.id},
-        )
+        self.assertEqual(returned_ids, {self.attendance2.id})
 
     def test_status_filter_returns_matching_records(self):
         self.client.force_authenticate(user=self.employee1)
@@ -193,7 +192,6 @@ class AttendanceReportTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-
         self.assertEqual(len(response.data), 1)
 
         self.assertEqual(
@@ -239,13 +237,134 @@ class AttendanceReportTests(TestCase):
             if record["id"] == self.attendance2.id
         )
 
-        self.assertTrue(
-            incomplete_record["missing_clock_out"]
+        self.assertTrue(incomplete_record["missing_clock_out"])
+        self.assertIsNone(incomplete_record["working_minutes"])
+        self.assertTrue(incomplete_record["has_incomplete_session"])
+
+    def test_report_without_correction_has_null_correction_status(self):
+        self.client.force_authenticate(user=self.employee1)
+
+        response = self.client.get(
+            "/api/reports/employee/history/"
         )
 
-        self.assertIsNone(
-            incomplete_record["working_minutes"]
+        record = next(
+            item
+            for item in response.data
+            if item["id"] == self.attendance1.id
         )
+
+        self.assertIsNone(record["correction_status"])
+
+    def test_report_shows_latest_correction_status(self):
+        self.create_correction(
+            self.attendance1,
+            CorrectionRequest.Status.REJECTED,
+        )
+
+        self.client.force_authenticate(user=self.employee1)
+
+        response = self.client.get(
+            "/api/reports/employee/history/"
+        )
+
+        record = next(
+            item
+            for item in response.data
+            if item["id"] == self.attendance1.id
+        )
+
+        self.assertEqual(
+            record["correction_status"],
+            CorrectionRequest.Status.REJECTED,
+        )
+
+    def test_daily_working_minutes_are_calculated(self):
+        self.client.force_authenticate(user=self.employee1)
+
+        response = self.client.get(
+            "/api/reports/employee/history/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        record = next(
+            item
+            for item in response.data
+            if item["id"] == self.attendance1.id
+        )
+
+        self.assertEqual(record["working_minutes"], 420)
+        self.assertEqual(record["daily_working_minutes"], 420)
+        self.assertFalse(record["has_incomplete_session"])
+
+    def test_multiple_sessions_are_added_to_daily_total(self):
+        local_start = timezone.localtime(self.attendance1.clock_in)
+
+        second_clock_in = local_start.replace(
+            hour=18,
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+
+        second_clock_out = second_clock_in + timedelta(hours=2)
+
+        second_session = AttendanceSession.objects.create(
+            employee=self.employee1,
+            clock_in=second_clock_in,
+            clock_out=second_clock_out,
+            status=AttendanceSession.Status.COMPLETED,
+        )
+
+        self.client.force_authenticate(user=self.employee1)
+
+        response = self.client.get(
+            "/api/reports/employee/history/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        record = next(
+            item
+            for item in response.data
+            if item["id"] == second_session.id
+        )
+
+        self.assertEqual(record["working_minutes"], 120)
+        self.assertEqual(record["daily_working_minutes"], 540)
+
+    def test_daily_total_flags_incomplete_session(self):
+        local_start = timezone.localtime(self.today)
+
+        completed_clock_in = local_start - timedelta(hours=3)
+        completed_clock_out = local_start - timedelta(hours=1)
+
+        AttendanceSession.objects.create(
+            employee=self.employee1,
+            clock_in=completed_clock_in,
+            clock_out=completed_clock_out,
+            status=AttendanceSession.Status.COMPLETED,
+        )
+
+        self.client.force_authenticate(user=self.employee1)
+
+        response = self.client.get(
+            "/api/reports/employee/history/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        record = next(
+            item
+            for item in response.data
+            if item["id"] == self.attendance2.id
+        )
+
+        self.assertTrue(record["missing_clock_out"])
+        self.assertTrue(record["has_incomplete_session"])
+        self.assertIsNone(record["working_minutes"])
+        self.assertEqual(record["daily_working_minutes"], 120)
 
     def test_csv_export_contains_report_data(self):
         self.client.force_authenticate(user=self.employee1)
@@ -261,49 +380,262 @@ class AttendanceReportTests(TestCase):
             "text/csv; charset=utf-8",
         )
 
-        csv_content = response.content.decode("utf-8")
-        rows = list(csv.reader(StringIO(csv_content)))
+        rows = list(
+            csv.reader(
+                StringIO(response.content.decode("utf-8"))
+            )
+        )
 
-        # Check CSV header
         self.assertEqual(
             rows[0],
             [
                 "Employee",
-                "Clock In",
-                "Clock Out",
+                "Original Clock In",
+                "Original Clock Out",
+                "Effective Clock In",
+                "Effective Clock Out",
                 "Status",
                 "Working Minutes",
+                "Daily Working Minutes",
+                "Has Incomplete Session",
                 "Missing Clock Out",
                 "Break Count",
+                "Correction Status",
             ],
         )
 
-        # Two attendance records belong to employee1
         self.assertEqual(len(rows) - 1, 2)
 
-        # CSV must not contain another employee's records
         employee_names = [row[0] for row in rows[1:]]
 
         self.assertTrue(
             all(name == "John Employee" for name in employee_names)
         )
 
-        # Verify completed attendance working minutes:
-        # 8 hours total - 1 hour break = 420 minutes
         completed_row = next(
             row for row in rows[1:]
-            if row[3] == "COMPLETED"
+            if row[5] == "COMPLETED"
         )
 
-        self.assertEqual(completed_row[4], "420")
-        self.assertEqual(completed_row[5], "False")
-        self.assertEqual(completed_row[6], "1")
+        self.assertEqual(completed_row[6], "420")
+        self.assertEqual(completed_row[7], "420")
+        self.assertEqual(completed_row[8], "False")
+        self.assertEqual(completed_row[9], "False")
+        self.assertEqual(completed_row[10], "1")
+        self.assertEqual(completed_row[11], "")
 
-        # Verify incomplete attendance
         incomplete_row = next(
             row for row in rows[1:]
-            if row[3] == "IN_PROGRESS"
+            if row[5] == "IN_PROGRESS"
         )
 
-        self.assertEqual(incomplete_row[4], "")
-        self.assertEqual(incomplete_row[5], "True")
+        self.assertEqual(incomplete_row[6], "")
+        self.assertEqual(incomplete_row[8], "True")
+        self.assertEqual(incomplete_row[9], "True")
+        self.assertEqual(incomplete_row[10], "0")
+        self.assertEqual(incomplete_row[11], "")
+
+    def test_csv_export_includes_correction_status(self):
+        self.create_correction(
+            self.attendance1,
+            CorrectionRequest.Status.PENDING,
+        )
+
+        self.client.force_authenticate(user=self.employee1)
+
+        response = self.client.get(
+            "/api/reports/export/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        rows = list(
+            csv.reader(
+                StringIO(response.content.decode("utf-8"))
+            )
+        )
+
+        completed_row = next(
+            row for row in rows[1:]
+            if row[5] == "COMPLETED"
+        )
+
+        self.assertEqual(
+            completed_row[11],
+            CorrectionRequest.Status.PENDING,
+        )
+
+    def test_report_timestamps_use_colombo_timezone(self):
+        self.client.force_authenticate(user=self.employee1)
+
+        response = self.client.get(
+            "/api/reports/employee/history/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        record = next(
+            item
+            for item in response.data
+            if item["id"] == self.attendance1.id
+        )
+
+        self.assertTrue(
+            record["effective_clock_in"].endswith("+05:30")
+        )
+
+        self.assertTrue(
+            record["effective_clock_out"].endswith("+05:30")
+        )
+
+        self.assertEqual(len(record["breaks"]), 1)
+
+        self.assertTrue(
+            record["breaks"][0]["break_start"].endswith("+05:30")
+        )
+
+        self.assertTrue(
+            record["breaks"][0]["break_end"].endswith("+05:30")
+        )
+
+    def test_csv_export_matches_employee_history(self):
+        self.client.force_authenticate(user=self.employee1)
+
+        filters = {"status": "COMPLETED"}
+
+        history_response = self.client.get(
+            "/api/reports/employee/history/",
+            filters,
+        )
+
+        export_response = self.client.get(
+            "/api/reports/export/",
+            filters,
+        )
+
+        self.assertEqual(history_response.status_code, 200)
+        self.assertEqual(export_response.status_code, 200)
+
+        rows = list(
+            csv.reader(
+                StringIO(export_response.content.decode("utf-8"))
+            )
+        )
+
+        self.assertEqual(
+            len(rows) - 1,
+            len(history_response.data),
+        )
+
+        csv_record = rows[1]
+        api_record = history_response.data[0]
+
+        self.assertEqual(
+            csv_record[3],
+            api_record["effective_clock_in"],
+        )
+
+        self.assertEqual(
+            csv_record[4],
+            api_record["effective_clock_out"],
+        )
+
+        self.assertEqual(
+            int(csv_record[6]),
+            api_record["working_minutes"],
+        )
+
+        self.assertEqual(
+            int(csv_record[7]),
+            api_record["daily_working_minutes"],
+        )
+
+        self.assertEqual(
+            csv_record[8] == "True",
+            api_record["has_incomplete_session"],
+        )
+
+        self.assertEqual(
+            csv_record[5],
+            api_record["status"],
+        )
+
+        self.assertEqual(
+            csv_record[11],
+            api_record["correction_status"] or "",
+        )
+
+    def test_manager_csv_export_contains_only_team_records(self):
+        self.client.force_authenticate(user=self.manager)
+
+        response = self.client.get(
+            "/api/reports/export/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        rows = list(
+            csv.reader(
+                StringIO(response.content.decode("utf-8"))
+            )
+        )
+
+        employee_names = {
+            row[0] for row in rows[1:]
+        }
+
+        self.assertEqual(
+            employee_names,
+            {"John Employee", "Jane Employee"},
+        )
+
+        self.assertNotIn("David Employee", employee_names)
+
+    def test_incomplete_only_day_has_no_daily_working_minutes(self):
+        incomplete_session = AttendanceSession.objects.create(
+            employee=self.employee2,
+            clock_in=self.today,
+            clock_out=None,
+            status=AttendanceSession.Status.IN_PROGRESS,
+        )
+
+        self.client.force_authenticate(user=self.employee2)
+
+        history_response = self.client.get(
+            "/api/reports/employee/history/"
+        )
+
+        self.assertEqual(history_response.status_code, 200)
+
+        record = next(
+            item
+            for item in history_response.data
+            if item["id"] == incomplete_session.id
+        )
+
+        self.assertIsNone(record["working_minutes"])
+        self.assertIsNone(record["daily_working_minutes"])
+        self.assertTrue(record["has_incomplete_session"])
+        self.assertTrue(record["missing_clock_out"])
+
+        export_response = self.client.get(
+            "/api/reports/export/"
+        )
+
+        self.assertEqual(export_response.status_code, 200)
+
+        rows = list(
+            csv.reader(
+                StringIO(export_response.content.decode("utf-8"))
+            )
+        )
+
+        incomplete_row = next(
+            row for row in rows[1:]
+            if row[5] == "IN_PROGRESS"
+        )
+
+        self.assertEqual(incomplete_row[6], "")
+        self.assertEqual(incomplete_row[7], "")
+        self.assertEqual(incomplete_row[8], "True")
+        self.assertEqual(incomplete_row[9], "True")

@@ -19,6 +19,19 @@ class AttendanceSession(models.Model):
     clock_in = models.DateTimeField()
     clock_out = models.DateTimeField(null=True, blank=True)
 
+    # Preserve the first recorded timestamps when a correction is approved.
+    original_clock_in = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
+
+    original_clock_out = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
+
     status = models.CharField(
         max_length=15,
         choices=Status.choices,

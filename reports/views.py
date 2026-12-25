@@ -2,6 +2,7 @@ import csv
 
 from django.http import HttpResponse
 from django.utils.dateparse import parse_date
+from django.db.models import Prefetch
 
 from rest_framework import status
 from rest_framework.views import APIView
@@ -11,8 +12,10 @@ from rest_framework.exceptions import ValidationError
 
 from attendance.models import AttendanceSession
 from accounts.models import User
+from corrections.models import CorrectionRequest
 
 from .serializers import AttendanceReportSerializer
+from .services import calculate_daily_summaries
 
 
 def get_filtered_attendance(request, queryset):
@@ -20,8 +23,7 @@ def get_filtered_attendance(request, queryset):
     Apply date and status filters to attendance records.
 
     Date filtering uses the attendance clock-in date.
-    Therefore, overnight sessions belong to the date
-    on which the employee clocked in.
+    Overnight sessions belong to their clock-in date.
     """
 
     start_date = request.query_params.get("start_date")
@@ -111,12 +113,26 @@ def serialize_attendance_report(queryset):
     queryset = queryset.select_related(
         "employee"
     ).prefetch_related(
-        "breaks"
+        "breaks",
+        Prefetch(
+            "correction_requests",
+            queryset=CorrectionRequest.objects.only(
+                "id",
+                "attendance_session_id",
+                "status",
+                "created_at",
+            ).order_by("-created_at"),
+        ),
     )
 
+    records, daily_summaries = calculate_daily_summaries(queryset)
+
     serializer = AttendanceReportSerializer(
-        queryset,
+        records,
         many=True,
+        context={
+            "daily_summaries": daily_summaries,
+        },
     )
 
     return serializer.data
@@ -218,23 +234,33 @@ class AttendanceExportView(APIView):
 
         writer.writerow([
             "Employee",
-            "Clock In",
-            "Clock Out",
+            "Original Clock In",
+            "Original Clock Out",
+            "Effective Clock In",
+            "Effective Clock Out",
             "Status",
             "Working Minutes",
+            "Daily Working Minutes",
+            "Has Incomplete Session",
             "Missing Clock Out",
             "Break Count",
+            "Correction Status",
         ])
 
         for record in records:
             writer.writerow([
                 record["employee_name"],
-                record["clock_in"],
-                record["clock_out"],
+                record["original_clock_in"],
+                record["original_clock_out"],
+                record["effective_clock_in"],
+                record["effective_clock_out"],
                 record["status"],
                 record["working_minutes"],
+                record["daily_working_minutes"],
+                record["has_incomplete_session"],
                 record["missing_clock_out"],
                 len(record["breaks"]),
+                record["correction_status"],
             ])
 
         return response
